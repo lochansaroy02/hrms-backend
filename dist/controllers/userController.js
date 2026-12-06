@@ -9,60 +9,71 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
 };
 import { Prisma } from '@prisma/client';
 import bcrypt from 'bcryptjs';
+import { canAccessUser } from '../middlewares/authMiddleware.js';
 import prisma from '../utils/prisma.js';
+import { omitPassword } from '../utils/selects.js';
+// Employee fields an admin may set. Anything else in the request body
+// (password, adminId, id, relations...) is ignored.
+const REQUIRED_FIELDS = [
+    "employeeId", "name", "pranNo", "hrmsId", "father", "dob", "designation",
+    "division", "postingLocation", "gradePay", "group", "railwayZone",
+    "dateOfIssueLater", "contact", "address", "nationality", "maritalStatus",
+    "height", "weight", "religion", "community", "bloodGroup", "identification",
+    "madicalStatus", "aadharNumber",
+];
+const OPTIONAL_FIELDS = [
+    "railwayUnit", "department", "ipasEmployeeId", "billUnit",
+    "accountNo", "bankName", "ifsc", "cif", "bankAddress", "photoUrl",
+];
+const EDITABLE_FIELDS = [...REQUIRED_FIELDS, ...OPTIONAL_FIELDS];
+const pickFields = (body, fields) => {
+    const data = {};
+    for (const field of fields) {
+        const value = body[field];
+        if (value !== undefined && value !== null)
+            data[field] = String(value);
+    }
+    return data;
+};
+const toFamilyMember = (member) => {
+    var _a, _b, _c, _d, _e;
+    return ({
+        name: String((_a = member.name) !== null && _a !== void 0 ? _a : ""),
+        aadhaar: String((_b = member.aadhaar) !== null && _b !== void 0 ? _b : ""),
+        relation: String((_c = member.relation) !== null && _c !== void 0 ? _c : ""),
+        dob: String((_d = member.dob) !== null && _d !== void 0 ? _d : ""),
+        age: parseInt(String(member.age), 10) || 0,
+        dependecy: String((_e = member.dependecy) !== null && _e !== void 0 ? _e : ""),
+        isNominee: Boolean(member.isNominee),
+    });
+};
+/** Admin creates an employee. POST /user/create-user/:adminId and /auth/signup/:adminId */
 export const createUser = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a;
     try {
-        const adminId = req.params.adminId;
-        const { familyMembers, employeeId, name, pranNo, hrmsId, father, dob, designation, division, postingLocation, gradePay, group, railwayZone, dateOfIssueLater, contact, address, nationality, maritalStatus, height, weight, religion, community, bloodGroup, bankAddress, bankName, ifsc, cif, accountNo, identification, madicalStatus, aadharNumber, password, } = req.body;
-        const passwordHash = yield bcrypt.hash(password, 10);
-        const isExisted = yield prisma.user.findUnique({
-            where: {
-                employeeId: employeeId
-            }
-        });
-        if (isExisted) {
-            res.status(500).json({ message: 'user already exists' });
+        // requireSameAdmin guarantees this matches the token.
+        const adminId = req.auth.id;
+        const body = ((_a = req.body) !== null && _a !== void 0 ? _a : {});
+        const missing = REQUIRED_FIELDS.filter((f) => body[f] === undefined || body[f] === null || body[f] === "");
+        if (missing.length > 0) {
+            return res.status(400).json({ message: `Missing required fields: ${missing.join(", ")}` });
         }
+        const { password, familyMembers } = body;
+        if (typeof password !== "string" || password.length < 8) {
+            return res.status(400).json({ message: 'Password must be at least 8 characters long.' });
+        }
+        const data = pickFields(body, EDITABLE_FIELDS);
+        const isExisted = yield prisma.user.findUnique({ where: { employeeId: data.employeeId } });
+        if (isExisted) {
+            return res.status(409).json({ message: 'A user with this employee ID already exists.' });
+        }
+        const members = Array.isArray(familyMembers) ? familyMembers : [];
         const newUser = yield prisma.user.create({
-            //@ts-ignore
-            data: {
-                employeeId,
-                name,
-                pranNo,
-                hrmsId,
-                father,
-                dob,
-                designation,
-                division,
-                postingLocation,
-                gradePay,
-                group,
-                railwayZone,
-                dateOfIssueLater,
-                contact,
-                address,
-                nationality,
-                maritalStatus,
-                height,
-                weight,
-                religion,
-                community,
-                bloodGroup,
-                identification,
-                madicalStatus,
-                aadharNumber,
-                password: passwordHash,
-                adminId: adminId,
-                familyMembers: familyMembers && familyMembers.length > 0 ? {
-                    create: familyMembers.map((member) => (Object.assign(Object.assign({}, member), { age: parseInt(String(member.age), 10) })))
-                } : undefined,
-                // bank details
-                bankAddress, bankName, ifsc, cif, accountNo
-            },
-            include: {
-                familyMembers: true,
-                photos: false,
-            },
+            data: Object.assign(Object.assign({}, data), { password: yield bcrypt.hash(password, 10), adminId, familyMembers: members.length > 0
+                    ? { create: members.map(toFamilyMember) }
+                    : undefined }),
+            include: { familyMembers: true },
+            omit: omitPassword,
         });
         return res.status(201).json({
             success: true,
@@ -72,42 +83,17 @@ export const createUser = (req, res) => __awaiter(void 0, void 0, void 0, functi
     }
     catch (error) {
         console.error("Error creating user:", error);
-        if (error instanceof Prisma.PrismaClientKnownRequestError) {
-            if (error.code === 'P2002') {
-                return res.status(400).json({ message: 'A user with this unique identifier already exists.' });
-            }
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+            return res.status(409).json({ message: 'A user with this unique identifier already exists.' });
         }
         return res.status(500).json({ message: 'Internal Server Error' });
     }
 });
-export const getAllUsers = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
-    try {
-        const users = yield prisma.user.findMany({
-            select: {
-                id: true,
-                name: true,
-            }
-        });
-        return res.status(200).json({
-            success: true,
-            data: users
-        });
-    }
-    catch (error) {
-        console.error("Error fetching users:", error);
-        return res.status(500).json({ message: 'Internal Server Error' });
-    }
-});
-/**
- * 👤 Retrieves a single User by ID.
- * GET /api/users/:id
- */
+/** GET /user/get-user/:id (access checked by requireUserAccess) */
 export const getUserById = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     const id = req.params.id;
     try {
-        const user = yield prisma.user.findUnique({
-            where: { id },
-        });
+        const user = yield prisma.user.findUnique({ where: { id }, omit: omitPassword });
         if (!user) {
             return res.status(404).json({ message: 'User not found.' });
         }
@@ -122,24 +108,13 @@ export const getUserById = (req, res) => __awaiter(void 0, void 0, void 0, funct
         return res.status(500).json({ message: 'Internal Server Error' });
     }
 });
-export const getUserbyEmpoyeeId = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
-    const { employeeId } = req.params;
-    console.log("Employee ID:", employeeId);
+/** GET /user/by-employee/:employeeId */
+export const getUserByEmployeeId = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
+    const employeeId = req.params.employeeId;
     try {
-        if (!employeeId) {
-            return res.status(400).json({
-                success: false,
-                message: "Employee ID is required.",
-            });
-        }
-        const user = yield prisma.user.findFirst({
-            where: { employeeId },
-        });
-        if (!user) {
-            return res.status(404).json({
-                success: false,
-                message: "User not found.",
-            });
+        const user = yield prisma.user.findUnique({ where: { employeeId }, omit: omitPassword });
+        if (!user || !canAccessUser(req.auth, user)) {
+            return res.status(404).json({ success: false, message: "User not found." });
         }
         return res.status(200).json({
             success: true,
@@ -149,62 +124,39 @@ export const getUserbyEmpoyeeId = (req, res) => __awaiter(void 0, void 0, void 0
     }
     catch (error) {
         console.error(`Error fetching user with employee ID ${employeeId}:`, error);
-        return res.status(500).json({
-            success: false,
-            message: "Internal Server Error",
-        });
+        return res.status(500).json({ success: false, message: "Internal Server Error" });
     }
 });
+/** GET /user/get-family/:id (access checked by requireUserAccess) */
 export const getFamily = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     const id = req.params.id;
     try {
-        const user = yield prisma.familyMember.findMany({
-            where: {
-                userId: id
-            },
-        });
-        if (!user) {
-            return res.status(404).json({ message: 'User not found.' });
-        }
-        return res.status(200).json({
-            success: true,
-            data: user
-        });
+        const members = yield prisma.familyMember.findMany({ where: { userId: id } });
+        return res.status(200).json({ success: true, data: members });
     }
     catch (error) {
-        console.error(`Error fetching user with ID ${id}:`, error);
+        console.error(`Error fetching family for user ${id}:`, error);
         return res.status(500).json({ message: 'Internal Server Error' });
     }
 });
+/** GET /user/get-nominee/:id (access checked by requireUserAccess) */
 export const getNominee = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     const id = req.params.id;
     try {
-        const user = yield prisma.familyMember.findMany({
-            where: {
-                userId: id,
-                isNominee: true
-            },
-        });
-        if (!user) {
-            return res.status(404).json({ message: 'User not found.' });
-        }
-        return res.status(200).json({
-            success: true,
-            data: user
-        });
+        const nominees = yield prisma.familyMember.findMany({ where: { userId: id, isNominee: true } });
+        return res.status(200).json({ success: true, data: nominees });
     }
     catch (error) {
-        console.error(`Error fetching user with ID ${id}:`, error);
+        console.error(`Error fetching nominees for user ${id}:`, error);
         return res.status(500).json({ message: 'Internal Server Error' });
     }
 });
+/** GET /user/get-bank/:id (access checked by requireUserAccess) */
 export const getBankDetails = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     const id = req.params.id;
     try {
-        const bankDetails = yield prisma.user.findFirst({
-            where: {
-                id: id,
-            },
+        const bankDetails = yield prisma.user.findUnique({
+            where: { id },
             select: {
                 bankAddress: true,
                 bankName: true,
@@ -216,31 +168,40 @@ export const getBankDetails = (req, res) => __awaiter(void 0, void 0, void 0, fu
         if (!bankDetails) {
             return res.status(404).json({ message: 'User not found.' });
         }
-        return res.status(200).json({
-            success: true,
-            data: bankDetails
-        });
+        return res.status(200).json({ success: true, data: bankDetails });
     }
     catch (error) {
-        console.error(`Error fetching user with ID ${id}:`, error);
+        console.error(`Error fetching bank details for user ${id}:`, error);
         return res.status(500).json({ message: 'Internal Server Error' });
     }
 });
 /**
- * ✍️ Updates an existing User's information (Scalar Fields Only).
- * PUT /api/users/:id
+ * Admin updates an employee's details. PUT /user/:id
+ * (access checked by requireUserAccess + requireAdmin).
+ * Optional `familyMembers` replaces the full family list.
  */
 export const updateUser = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a;
     const id = req.params.id;
-    const updateData = req.body;
+    const body = ((_a = req.body) !== null && _a !== void 0 ? _a : {});
+    const data = pickFields(body, EDITABLE_FIELDS);
+    // When familyMembers is sent, it replaces the whole list.
+    const members = Array.isArray(body.familyMembers)
+        ? body.familyMembers.map(toFamilyMember)
+        : undefined;
+    if (Object.keys(data).length === 0 && !members) {
+        return res.status(400).json({ message: 'No editable fields provided.' });
+    }
+    const blanked = REQUIRED_FIELDS.filter((f) => f in data && data[f].trim() === "");
+    if (blanked.length > 0) {
+        return res.status(400).json({ message: `These fields can't be empty: ${blanked.join(", ")}` });
+    }
     try {
         const updatedUser = yield prisma.user.update({
             where: { id },
-            data: updateData,
-            select: {
-                id: true,
-                name: true,
-            }
+            data: Object.assign(Object.assign({}, data), (members && { familyMembers: { deleteMany: {}, create: members } })),
+            include: { familyMembers: true },
+            omit: omitPassword,
         });
         return res.status(200).json({
             success: true,
@@ -250,76 +211,64 @@ export const updateUser = (req, res) => __awaiter(void 0, void 0, void 0, functi
     }
     catch (error) {
         console.error(`Error updating user with ID ${id}:`, error);
-        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
-            return res.status(404).json({ message: 'User not found for update.' });
+        if (error instanceof Prisma.PrismaClientKnownRequestError) {
+            if (error.code === 'P2025')
+                return res.status(404).json({ message: 'User not found.' });
+            if (error.code === 'P2002')
+                return res.status(409).json({ message: 'Another user already has this employee ID.' });
         }
         return res.status(500).json({ message: 'Internal Server Error' });
     }
 });
+/** Admin sets a new password for one of their employees. PATCH /user/:employeeId/reset-password */
 export const resetPassword = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a;
     try {
         const employeeId = req.params.employeeId;
-        const { password } = req.body;
+        const { password } = (_a = req.body) !== null && _a !== void 0 ? _a : {};
         if (!password || typeof password !== 'string') {
-            return res.status(400).json({
-                success: false,
-                message: 'Password is required',
-            });
+            return res.status(400).json({ success: false, message: 'Password is required' });
         }
         if (password.length < 8) {
-            return res.status(400).json({
-                success: false,
-                message: 'Password must be at least 8 characters long',
-            });
+            return res.status(400).json({ success: false, message: 'Password must be at least 8 characters long' });
         }
         const user = yield prisma.user.findUnique({
             where: { employeeId },
-            select: { id: true },
+            select: { id: true, adminId: true },
         });
-        if (!user) {
-            return res.status(404).json({
-                success: false,
-                message: 'User not found',
-            });
+        if (!user || !canAccessUser(req.auth, user)) {
+            return res.status(404).json({ success: false, message: 'User not found' });
         }
-        const hashedPassword = yield bcrypt.hash(password, 10);
         yield prisma.user.update({
-            where: { employeeId },
-            data: { password: hashedPassword },
+            where: { id: user.id },
+            data: { password: yield bcrypt.hash(password, 10) },
         });
-        return res.status(200).json({
-            success: true,
-            message: 'Password reset successfully',
-        });
+        return res.status(200).json({ success: true, message: 'Password reset successfully' });
     }
     catch (error) {
         console.error('Error resetting password:', error);
-        return res.status(500).json({
-            success: false,
-            message: 'Internal server error',
-        });
+        return res.status(500).json({ success: false, message: 'Internal server error' });
     }
 });
-/**
- * 🗑️ Deletes a User.
- * DELETE /api/users/:id
-*/
+/** Admin deletes an employee and their family members and photos. DELETE /user/:id */
 export const deleteUser = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
-    const employeeId = req.params.employeeId;
+    const id = req.params.id;
     try {
-        const deletedUser = yield prisma.user.delete({
-            where: { employeeId },
-            select: { employeeId: true, name: true }
-        });
+        // Child rows have no ON DELETE CASCADE, so remove them first.
+        const [, , deletedUser] = yield prisma.$transaction([
+            prisma.familyMember.deleteMany({ where: { userId: id } }),
+            prisma.photos.deleteMany({ where: { userId: id } }),
+            prisma.user.delete({ where: { id }, select: { employeeId: true } }),
+        ]);
         return res.status(200).json({
             success: true,
-            message: `User with ID ${deletedUser.employeeId} deleted successfully.`
+            message: `User with employee ID ${deletedUser.employeeId} deleted successfully.`
         });
     }
     catch (error) {
-        console.error(`Error deleting user with ID ${employeeId}:`, error);
+        console.error(`Error deleting user with ID ${id}:`, error);
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
-            return res.status(404).json({ message: 'User not found for deletion.' });
+            return res.status(404).json({ message: 'User not found.' });
         }
         return res.status(500).json({ message: 'Internal Server Error' });
     }

@@ -1,142 +1,169 @@
 import bcrypt from 'bcrypt';
+import { timingSafeEqual } from "crypto";
 import { Request, Response } from "express";
 import jwt from "jsonwebtoken";
+import { JWT_EXPIRES_IN, JWT_SECRET } from '../configs/constant.js';
+import { AuthPayload } from '../middlewares/authMiddleware.js';
 import prisma from '../utils/prisma.js';
+import { omitPassword } from '../utils/selects.js';
 
+const adminPublicSelect = {
+    id: true,
+    name: true,
+    email: true,
+    createdAt: true,
+    updatedAt: true,
+} as const;
 
-
-
+/**
+ * Creates an admin. The very first admin can be created without a token
+ * (bootstrap); after that, only an existing admin can create another.
+ * Route-level auth for the non-bootstrap case is handled here because
+ * whether a token is needed depends on the database state.
+ */
 export const createAdmin = async (req: Request, res: Response) => {
     try {
-        const { name, email, password } = req.body
-        const isExixting = await prisma.admin.findFirst({
-            where: {
-                email
-            }
-        })
-        if (isExixting) {
-            return res.status(501).json({
-                success: false,
-                error: "Distict is already created "
-            });
+        const { name, email, password } = req.body ?? {};
+
+        if (!name || !email || !password) {
+            return res.status(400).json({ success: false, message: "Name, email and password are required." });
+        }
+        if (typeof password !== "string" || password.length < 8) {
+            return res.status(400).json({ success: false, message: "Password must be at least 8 characters long." });
         }
 
+        const adminCount = await prisma.admin.count();
+        if (adminCount > 0 && req.auth?.role !== "admin") {
+            return res.status(403).json({ success: false, message: "Admin access required." });
+        }
 
-        const hashedPassword = await bcrypt.hash(password, 10)
+        const isExisting = await prisma.admin.findFirst({ where: { email } });
+        if (isExisting) {
+            return res.status(409).json({ success: false, message: "An admin with this email already exists." });
+        }
 
-        const districtData = await prisma.admin.create({
-            data: {
-                name, email, password: hashedPassword
-            }
-        })
+        const hashedPassword = await bcrypt.hash(password, 10);
+
+        const admin = await prisma.admin.create({
+            data: { name, email, password: hashedPassword },
+            select: adminPublicSelect,
+        });
+
         return res.status(201).json({
             success: true,
-            message: "admin data",
-            data: districtData
+            message: "Admin created",
+            data: admin
         });
 
-    } catch (error: any) {
-        res.status(500).json({
-            success: false,
-            message: "Internal Server Error",
-            error: error.message
-        });
+    } catch (error) {
+        console.error("Create admin error:", error);
+        res.status(500).json({ success: false, message: "Internal Server Error" });
     }
-
-
-
 }
 
 
 export const login = async (req: Request, res: Response) => {
-    const { email, password } = req.body
+    const { email, password } = req.body ?? {};
     try {
-
         if (!email || !password) {
             return res.status(400).json({ message: 'Email and password are required.' });
         }
 
-        const user = await prisma.admin.findFirst({
-            where: {
-                email
-            }
-        });
-        if (!user) {
-            return res.status(401).json({ message: 'Invalid credentials.' });
+        const admin = await prisma.admin.findFirst({ where: { email } });
+
+        // Same message for unknown email and wrong password.
+        if (!admin || !(await bcrypt.compare(password, admin.password))) {
+            return res.status(401).json({ message: 'Invalid email or password.' });
         }
 
-        const isMatched = await bcrypt.compare(password, user.password)
-        if (!isMatched) {
-            return res.status(401).json({ message: 'Invalid Password' });
-
-        }
-        const tokenPayload = {
-            id: user.id,
-            name: user.name,
-            email: user.email
-
+        const tokenPayload: AuthPayload = {
+            id: admin.id,
+            role: "admin",
+            name: admin.name,
+            email: admin.email,
         };
 
+        const token = jwt.sign(tokenPayload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
 
-
-
-
-        const token = jwt.sign(
-            tokenPayload,
-            process.env.JWT_SECRET as string,
-            { expiresIn: "7d" }
-        );
-        return res.status(201).json({
+        return res.status(200).json({
             success: true,
             tokenPayload,
             message: "Login successful",
             token,
-
         });
     } catch (error) {
-        res.status(500).json({ message: 'Internal Server Error', error: error })
+        console.error("Admin login error:", error);
+        res.status(500).json({ message: 'Internal Server Error' })
     }
-
 }
 
 export const getUsers = async (req: Request, res: Response) => {
-
-    const adminId = req.params.adminId as string;
+    // requireSameAdmin guarantees this matches the token.
+    const adminId = req.auth!.id;
 
     try {
-
         const users = await prisma.user.findMany({
-            where: {
-                adminId,
-            },
-        })
-        return res.status(201).json({
+            where: { adminId },
+            omit: omitPassword,
+        });
+        return res.status(200).json({
             success: true,
             message: "user Data",
             data: users
         });
-
-
     } catch (error) {
-        res.status(500).json({ message: 'Internal Server Error', error: error })
+        console.error("Get users error:", error);
+        res.status(500).json({ message: 'Internal Server Error' })
     }
 }
 
+/** Compares two strings in constant time, so the secret can't be guessed by timing. */
+const secretMatches = (given: string, expected: string) => {
+    const a = Buffer.from(given);
+    const b = Buffer.from(expected);
+    return a.length === b.length && timingSafeEqual(a, b);
+};
 
-export const deleteUser = async (req: Request, res: Response) => {
-    const { pnoNo } = req.params
+/**
+ * Resets an admin's password for when it's been forgotten. There's no admin
+ * token to check, so the caller must send the ADMIN_RESET_SECRET env value in
+ * the X-Reset-Secret header. The route is off when that variable is unset.
+ * The new password is stored as a bcrypt hash.
+ */
+export const resetAdminPassword = async (req: Request, res: Response) => {
+    const resetSecret = process.env.ADMIN_RESET_SECRET;
+    if (!resetSecret) {
+        return res.status(404).json({ success: false, message: "Not found." });
+    }
+
+    const given = req.header("x-reset-secret");
+    if (!given || !secretMatches(given, resetSecret)) {
+        return res.status(403).json({ success: false, message: "Invalid reset secret." });
+    }
+
+    const { email, newPassword } = req.body ?? {};
+    if (!email || !newPassword) {
+        return res.status(400).json({ success: false, message: "Email and newPassword are required." });
+    }
+    if (typeof newPassword !== "string" || newPassword.length < 8) {
+        return res.status(400).json({ success: false, message: "Password must be at least 8 characters long." });
+    }
+
     try {
-        if (!pnoNo) {
-            res.status(500).json({ message: 'No user selected' })
-            return
+        const admin = await prisma.admin.findFirst({ where: { email } });
+        if (!admin) {
+            return res.status(404).json({ success: false, message: "No admin with this email." });
         }
 
-        return res.status(200).json({
-            message: "User deleted successfully"
-        })
+        const hashedPassword = await bcrypt.hash(newPassword, 10);
+        await prisma.admin.update({
+            where: { id: admin.id },
+            data: { password: hashedPassword },
+        });
 
-
+        return res.status(200).json({ success: true, message: "Admin password reset." });
     } catch (error) {
-        res.status(500).json({ message: 'Internal Server Error', error: error })
+        console.error("Reset admin password error:", error);
+        res.status(500).json({ success: false, message: "Internal Server Error" });
     }
 }
