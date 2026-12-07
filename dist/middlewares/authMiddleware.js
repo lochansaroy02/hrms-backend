@@ -86,29 +86,4 @@ export const requireUserAccess = (req, res, next) => {
         }
     }));
 };
-/**
- * Guards the admin login endpoint behind the /admin/code gate. The frontend
- * sends the short-lived "admin-gate" token (from POST /admin/verify-code) in
- * the X-Admin-Gate header. When ADMIN_ACCESS_CODE is unset the gate is off and
- * requests pass through, so the app still works before a code is configured.
- */
-export const requireAdminGate = (req, res, next) => {
-    if (!process.env.ADMIN_ACCESS_CODE) {
-        return next();
-    }
-    const token = req.header("x-admin-gate");
-    if (!token) {
-        return res.status(403).json({ success: false, message: "Admin access code required." });
-    }
-    try {
-        const payload = jwt.verify(token, JWT_SECRET);
-        if ((payload === null || payload === void 0 ? void 0 : payload.scope) !== "admin-gate") {
-            throw new Error("wrong scope");
-        }
-        next();
-    }
-    catch (_a) {
-        return res.status(403).json({ success: false, message: "Admin access expired. Enter the code again." });
-    }
-};
 //# sourceMappingURL=authMiddleware.js.map

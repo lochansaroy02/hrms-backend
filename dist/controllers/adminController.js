@@ -60,25 +60,6 @@ export const createAdmin = (req, res) => __awaiter(void 0, void 0, void 0, funct
         res.status(500).json({ success: false, message: "Internal Server Error" });
     }
 });
-/**
- * Gate for the hidden admin login page (/admin/code). The caller sends the
- * ADMIN_ACCESS_CODE value; on a match we issue a short-lived "admin-gate"
- * token that requireAdminGate then demands on POST /admin/login. When the
- * variable is unset the gate is off and this route reports 404.
- */
-export const verifyAdminCode = (req, res) => {
-    var _a;
-    const accessCode = process.env.ADMIN_ACCESS_CODE;
-    if (!accessCode) {
-        return res.status(404).json({ success: false, message: "Not found." });
-    }
-    const given = (_a = req.body) === null || _a === void 0 ? void 0 : _a.code;
-    if (typeof given !== "string" || !secretMatches(given, accessCode)) {
-        return res.status(403).json({ success: false, message: "Invalid access code." });
-    }
-    const gateToken = jwt.sign({ scope: "admin-gate" }, JWT_SECRET, { expiresIn: "30m" });
-    return res.status(200).json({ success: true, gateToken });
-};
 export const login = (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     var _a;
     const { email, password } = (_a = req.body) !== null && _a !== void 0 ? _a : {};
