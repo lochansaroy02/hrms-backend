@@ -1,5 +1,5 @@
 const jwtSecret = process.env.JWT_SECRET;
-
+console.log(jwtSecret)
 if (!jwtSecret) {
     throw new Error("JWT_SECRET environment variable is not set.");
 }
